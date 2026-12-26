@@ -515,6 +515,44 @@ final class KindCellView: NSTableCellView {
     }
 }
 
+// MARK: - Metadata Cell View
+
+/// A metadata column's text (More… in the column menu)
+final class MetadataCellView: NSTableCellView {
+    private let label = NSTextField(labelWithString: "")
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setupViews()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setupViews()
+    }
+
+    private func setupViews() {
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.lineBreakMode = .byTruncatingTail
+        label.maximumNumberOfLines = 1
+        label.allowsExpansionToolTips = true
+        addSubview(label)
+
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    /// Blank while the file's metadata is being read, "--" when it has no such value
+    func configure(value: FileMetadataValue?, isLoaded: Bool, appSettings: AppSettings) {
+        label.stringValue = value?.text ?? (isLoaded ? "--" : "")
+        label.font = NSFont.systemFont(ofSize: max(9, appSettings.listFontSize - 2))
+        label.textColor = .secondaryLabelColor
+    }
+}
+
 // MARK: - Tags Cell View
 
 final class TagsCellView: NSTableCellView {

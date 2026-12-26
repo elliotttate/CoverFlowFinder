@@ -3,16 +3,73 @@ import AppKit
 import SwiftUI
 
 // Column types available in the file list
-enum ListColumn: String, CaseIterable, Codable, Identifiable {
-    case name = "Name"
-    case dateModified = "Date Modified"
-    case dateCreated = "Date Created"
-    case size = "Size"
-    case kind = "Kind"
-    case tags = "Tags"
-    case cloudStatus = "iCloud Status"
+enum ListColumn: RawRepresentable, CaseIterable, Codable, Identifiable, Hashable {
+    case name
+    case dateModified
+    case dateCreated
+    case size
+    case kind
+    case tags
+    case cloudStatus
+    /// A piece of file metadata, added from the column menu's More… submenu
+    case metadata(FileMetadataField)
+
+    /// The built-in columns. Metadata columns are only part of a layout once they've been shown.
+    static let allCases: [ListColumn] = [.name, .dateModified, .dateCreated, .size, .kind, .tags, .cloudStatus]
+
+    private static let metadataPrefix = "metadata."
+
+    /// Saved in column layouts and used as table column identifier
+    var rawValue: String {
+        switch self {
+        case .name: return "Name"
+        case .dateModified: return "Date Modified"
+        case .dateCreated: return "Date Created"
+        case .size: return "Size"
+        case .kind: return "Kind"
+        case .tags: return "Tags"
+        case .cloudStatus: return "iCloud Status"
+        case .metadata(let field): return Self.metadataPrefix + field.rawValue
+        }
+    }
+
+    init?(rawValue: String) {
+        if rawValue.hasPrefix(Self.metadataPrefix) {
+            guard let field = FileMetadataField(rawValue: String(rawValue.dropFirst(Self.metadataPrefix.count))) else { return nil }
+            self = .metadata(field)
+        } else if let column = Self.allCases.first(where: { $0.rawValue == rawValue }) {
+            self = column
+        } else {
+            return nil
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let rawValue = try container.decode(String.self)
+        guard let column = ListColumn(rawValue: rawValue) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown column \(rawValue)")
+        }
+        self = column
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 
     var id: String { rawValue }
+
+    /// Header and menu title
+    var title: String {
+        if case .metadata(let field) = self { return field.title }
+        return rawValue
+    }
+
+    var metadataField: FileMetadataField? {
+        if case .metadata(let field) = self { return field }
+        return nil
+    }
 
     var defaultWidth: CGFloat {
         switch self {
@@ -23,6 +80,7 @@ enum ListColumn: String, CaseIterable, Codable, Identifiable {
         case .kind: return 110
         case .tags: return 120
         case .cloudStatus: return 80
+        case .metadata(let field): return field.defaultWidth
         }
     }
 
@@ -35,6 +93,7 @@ enum ListColumn: String, CaseIterable, Codable, Identifiable {
         case .kind: return 70
         case .tags: return 80
         case .cloudStatus: return 50
+        case .metadata: return 60
         }
     }
 
@@ -52,6 +111,8 @@ enum ListColumn: String, CaseIterable, Codable, Identifiable {
             return .ascending
         case .dateModified, .dateCreated, .size:
             return .descending
+        case .metadata(let field):
+            return field.sortsDescendingFirst ? .descending : .ascending
         }
     }
 }
@@ -329,9 +390,15 @@ class ListColumnConfigManager: ObservableObject {
         _ items: [FileItem],
         sortState: SortState,
         foldersFirst: Bool,
-        tagProvider: (FileItem) -> [String]
+        tagProvider: (FileItem) -> [String],
+        metadataProvider: (FileMetadataField, FileItem) -> FileMetadataValue? = { FileMetadataStore.shared.value($0, for: $1) }
     ) -> [FileItem] {
         guard items.count > 1 else { return items }
+
+        // Values that weren't read yet count as missing (`FileBrowserViewModel` loads them and re-sorts)
+        let metadata: [FileMetadataValue?] = sortState.column.metadataField.map { field in
+            items.map { metadataProvider(field, $0) }
+        } ?? []
 
         // String sort keys for the columns whose key is derived (only computed when needed)
         let keys: [String]
@@ -342,7 +409,7 @@ class ListColumnConfigManager: ObservableObject {
             keys = items.map { tagProvider($0).joined(separator: ",") }
         case .cloudStatus:
             keys = items.map { $0.cloudStatus?.description ?? "" }
-        case .name, .dateModified, .dateCreated, .size:
+        case .name, .dateModified, .dateCreated, .size, .metadata:
             keys = []
         }
 
@@ -377,6 +444,14 @@ class ListColumnConfigManager: ObservableObject {
                 }
             case .kind, .tags, .cloudStatus:
                 comparison = keys[lhs].localizedStandardCompare(keys[rhs])
+            case .metadata:
+                switch (metadata[lhs], metadata[rhs]) {
+                case (let value1?, let value2?): comparison = value1.compare(value2)
+                case (nil, nil): comparison = .orderedSame
+                // Files without a value come last in both directions
+                case (_?, nil): return true
+                case (nil, _?): return false
+                }
             }
 
             if comparison != .orderedSame {

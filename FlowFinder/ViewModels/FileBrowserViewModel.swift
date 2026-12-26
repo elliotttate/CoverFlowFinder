@@ -1675,6 +1675,7 @@ class FileBrowserViewModel: ObservableObject {
         let sortState: SortState
         let foldersFirst: Bool
         let tagRefreshToken: Int
+        let fileMetadataRevision: Int
     }
     private var sortedSearchResultsCacheKey: SortedSearchResultsCacheKey?
     private var sortedSearchResultsCache: [FileItem] = []
@@ -1693,6 +1694,7 @@ class FileBrowserViewModel: ObservableObject {
             return sortedSearchResultsCache
         }
 
+        loadFileMetadataForSort(of: searchResults)
         let result = ListColumnConfigManager.sortedItems(searchResults, sortState: sortState, foldersFirst: cacheKey.foldersFirst)
         sortedSearchResultsCacheKey = cacheKey
         sortedSearchResultsCache = result
@@ -1705,7 +1707,8 @@ class FileBrowserViewModel: ObservableObject {
             revision: searchResultsRevision,
             sortState: sortState,
             foldersFirst: foldersFirst,
-            tagRefreshToken: sortState.column == .tags ? tagRefreshToken : 0
+            tagRefreshToken: sortState.column == .tags ? tagRefreshToken : 0,
+            fileMetadataRevision: sortState.column.metadataField != nil ? fileMetadataRevision : 0
         )
     }
     private var spotlightSearch: SpotlightSearchSession?
@@ -1721,6 +1724,12 @@ class FileBrowserViewModel: ObservableObject {
     // Navigation generation counter - forces SwiftUI to update on navigation
     @Published var navigationGeneration: Int = 0
     @Published var tagRefreshToken: Int = 0
+    /// Changes when metadata column values this pane sorts by were read, or may be outdated.
+    @Published private(set) var fileMetadataRevision: Int = 0
+    /// Reading the current list's metadata for its sort, and the folder it's for
+    private var fileMetadataSortLoad: (task: Task<Void, Never>, folder: URL)?
+    /// The list is sorted by a metadata column whose values are still being read
+    var isLoadingFileMetadataForSort: Bool { fileMetadataSortLoad != nil }
     weak var undoManager: UndoManager?
 
     // Track click timing for Finder-style rename triggering
@@ -1781,10 +1790,13 @@ class FileBrowserViewModel: ObservableObject {
         let foldersFirst: Bool
         /// Tag edits change what the tag filter and the Tags sort produce
         let tagRefreshToken: Int
+        /// Metadata read since changes what a metadata column's sort produces
+        let fileMetadataRevision: Int
 
         func withItemsRevision(_ revision: Int) -> FilteredItemsCacheKey {
             FilteredItemsCacheKey(itemsRevision: revision, searchText: searchText, filterTag: filterTag,
-                                  sortState: sortState, foldersFirst: foldersFirst, tagRefreshToken: tagRefreshToken)
+                                  sortState: sortState, foldersFirst: foldersFirst, tagRefreshToken: tagRefreshToken,
+                                  fileMetadataRevision: fileMetadataRevision)
         }
     }
     private var filteredItemsCacheKey: FilteredItemsCacheKey?
@@ -2080,7 +2092,8 @@ class FileBrowserViewModel: ObservableObject {
             filterTag: filterTag,
             sortState: sortState,
             foldersFirst: foldersFirst,
-            tagRefreshToken: tagsMatter ? tagRefreshToken : 0
+            tagRefreshToken: tagsMatter ? tagRefreshToken : 0,
+            fileMetadataRevision: sortState.column.metadataField != nil ? fileMetadataRevision : 0
         )
 
         if let cachedKey = filteredItemsCacheKey, cachedKey == cacheKey {
@@ -2115,12 +2128,29 @@ class FileBrowserViewModel: ObservableObject {
             }
         }
 
+        loadFileMetadataForSort(of: filtered)
         let sorted = sortItemsForBackground(filtered, sortState: sortState, foldersFirst: foldersFirst)
         filteredItemsCacheKey = cacheKey
         filteredItemsCache = sorted
         filteredItemsCacheIndexByID = nil
         filteredItemsStructuralToken = Self.structuralToken(for: sorted)
         return sorted
+    }
+
+    /// Sorted by a metadata column: reads what's missing for `items` in the background, then
+    /// re-sorts once. Called whenever the list is sorted, so it never changes state synchronously.
+    private func loadFileMetadataForSort(of items: [FileItem]) {
+        guard sortState.column.metadataField != nil, fileMetadataSortLoad?.folder != currentPath,
+              items.contains(where: FileMetadataStore.shared.needsLoad) else { return }
+        fileMetadataSortLoad?.task.cancel()
+        let task = Task { @MainActor [weak self] in
+            await FileMetadataStore.shared.load(items)
+            guard let self, !Task.isCancelled else { return }
+            self.fileMetadataSortLoad = nil
+            // Sorts again; items that arrived meanwhile are read then
+            self.fileMetadataRevision &+= 1
+        }
+        fileMetadataSortLoad = (task, currentPath)
     }
 
     /// Replaces items in the sorted, filtered cache by ID (see `assignInPlaceUpdates`).
@@ -2186,6 +2216,9 @@ class FileBrowserViewModel: ObservableObject {
             return old.creationDate == new.creationDate
         case .cloudStatus:
             return old.cloudStatus?.description == new.cloudStatus?.description
+        case .metadata:
+            // A modified file's metadata is read again; hydrating an item for the first time isn't a change
+            return old.modificationDate == nil || old.modificationDate == new.modificationDate
         }
     }
 
@@ -3996,6 +4029,9 @@ class FileBrowserViewModel: ObservableObject {
                       !self.isInsideArchive,
                       self.photosLibraryInfo == nil else { return }
                 self.applyDirectoryChanges(changes, tagsChanged: tagsChanged)
+                if FileMetadataStore.shared.markOutdated(paths: paths) {
+                    self.fileMetadataRevision &+= 1
+                }
             }
         }
     }
@@ -5603,6 +5639,8 @@ class FileBrowserViewModel: ObservableObject {
         if photosLibraryInfo == nil, currentPath.path != "/Network" {
             // Tags and iCloud status can change behind our back (e.g. edited in Finder)
             FileTagManager.invalidateCache(forDirectory: currentPath)
+            FileMetadataStore.shared.markOutdated(directory: currentPath)
+            fileMetadataRevision &+= 1
             if currentFolderIsInICloud {
                 CloudStatusManager.shared.invalidate(directory: currentPath)
                 cloudStatusLoadedURLs.removeAll()
@@ -7075,6 +7113,7 @@ class FileBrowserViewModel: ObservableObject {
             guard let self, self.spotlightSearchToken == token else { return }
             self.spotlightIDsByPath = delivery.idsByPath
             self.searchResults = delivery.results
+            self.loadFileMetadataForSort(of: delivery.results)
             // Sorted off the main thread: use it as the sorted cache when the sort still matches
             let foldersFirst = AppSettings.shared.foldersFirst
             if delivery.sortState == self.sortState, delivery.foldersFirst == foldersFirst {
