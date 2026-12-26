@@ -5,13 +5,14 @@
 **Behaviour**
 - Header menu gets `More…` with one submenu per group: General, Camera, Photo, Video, Audio, Location,
   Document. Each field toggles a column that resizes, reorders, sorts and is remembered like the others.
-- Files without a value show `--` and sort last in both directions.
-- Values load in the background for rows on screen. Sorting by a metadata column reads the whole folder,
-  then re-sorts once.
+- Files without a value show `--` and sort last in both directions. With "folders first" on, folders
+  still come before all files.
+- Values load in the background for rows on screen. Sorting by a metadata column reads all listed files
+  (those a search or tag filter leaves), then re-sorts once.
 - Files that aren't downloaded (iCloud and other providers) are never fetched: they show what Spotlight knows.
 - Location is shown as coordinates. Nothing is sent to a geocoder.
 
-**Non-goals:** filtering by value, place names, macOS-internal attributes (scene analysis, embeddings).
+**Non-goals:** filtering by value, looking up place names from coordinates, macOS-internal attributes (scene analysis, embeddings).
 
 **Approaches**
 1. Spotlight only: least code, but it has no make, model or software for movies (0 of 14 files tested).

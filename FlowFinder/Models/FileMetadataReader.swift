@@ -18,8 +18,12 @@ enum FileMetadataReader {
 
         // Opening a file that isn't downloaded would fetch it: those only get what Spotlight knows
         let isDownloaded = info.st_flags & UInt32(SF_DATALESS) == 0
-        let type = UTType(filenameExtension: url.pathExtension)
-        if isDownloaded, (info.st_mode & S_IFMT) == S_IFREG, let type {
+        let isReadable = isDownloaded && (info.st_mode & S_IFMT) == S_IFREG
+        var type = UTType(filenameExtension: url.pathExtension)
+        if isReadable, url.pathExtension.isEmpty {
+            type = contentType(of: url)
+        }
+        if isReadable, let type {
             if type.conforms(to: .image) {
                 readImage(url, into: &values)
             } else if type.conforms(to: .audiovisualContent) {
@@ -30,6 +34,15 @@ enum FileMetadataReader {
         }
         readSpotlight(url, isImage: type?.conforms(to: .image) == true, into: &values)
         return values
+    }
+
+    /// The type of an image or PDF without a file name extension, from its content (for those the
+    /// system only knows "data").
+    private static func contentType(of url: URL) -> UTType? {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? file.close() }
+        if (try? file.read(upToCount: 5)) == Data("%PDF-".utf8) { return .pdf }
+        return CGImageSourceCreateWithURL(url as CFURL, nil).flatMap(CGImageSourceGetType).flatMap { UTType($0 as String) }
     }
 
     // MARK: - Images
@@ -130,8 +143,8 @@ enum FileMetadataReader {
             let isBelowSeaLevel = number(gps, kCGImagePropertyGPSAltitudeRef) == 1
             setAltitude(isBelowSeaLevel ? -altitude : altitude, into: &values)
         }
-        if let direction = number(gps, kCGImagePropertyGPSImgDirection) {
-            values[.imageDirection] = FileMetadataValue(direction, text: String(format: "%.0f°", direction))
+        if let direction = number(gps, kCGImagePropertyGPSImgDirection), let text = MediaInfoFormatting.direction(direction) {
+            values[.imageDirection] = FileMetadataValue(direction, text: text)
         }
         if let speed = number(gps, kCGImagePropertyGPSSpeed) {
             let unit = gps[kCGImagePropertyGPSSpeedRef] as? String
@@ -253,11 +266,37 @@ enum FileMetadataReader {
         return nil
     }
 
-    /// "+47.4979+019.0402+105.000/" → latitude, longitude and (optional) altitude
+    /// "+47.4979+019.0402+105.000/" → latitude, longitude and (optional) altitude. Coordinates can
+    /// also be degrees and minutes (+4729.87) or degrees, minutes and seconds (+472952.4).
     static func parseISO6709(_ string: String) -> (latitude: Double, longitude: Double, altitude: Double?)? {
-        let numbers = string.matches(of: #/[+-]\d+(?:\.\d+)?/#).compactMap { Double(String($0.output)) }
-        guard numbers.count >= 2 else { return nil }
-        return (numbers[0], numbers[1], numbers.count > 2 ? numbers[2] : nil)
+        let numbers = string.matches(of: #/[+-]\d+(?:\.\d+)?/#).map { String($0.output) }
+        guard numbers.count >= 2,
+              let latitude = iso6709Degrees(numbers[0], degreeDigits: 2),
+              let longitude = iso6709Degrees(numbers[1], degreeDigits: 3) else { return nil }
+        return (latitude, longitude, numbers.count > 2 ? Double(numbers[2]) : nil)
+    }
+
+    /// The number of digits before the decimal point tells the form: DD, DDMM or DDMMSS (one more
+    /// for longitudes).
+    private static func iso6709Degrees(_ string: String, degreeDigits: Int) -> Double? {
+        guard let number = Double(string) else { return nil }
+        let digits = string.dropFirst().prefix { $0 != "." }.count
+        let value = abs(number)
+        let degrees, minutes, seconds: Double
+        switch digits {
+        case ...degreeDigits:
+            return number
+        case degreeDigits + 2:
+            (degrees, minutes, seconds) = ((value / 100).rounded(.down), value.truncatingRemainder(dividingBy: 100), 0)
+        case degreeDigits + 4:
+            degrees = (value / 10_000).rounded(.down)
+            minutes = (value / 100).rounded(.down).truncatingRemainder(dividingBy: 100)
+            seconds = value.truncatingRemainder(dividingBy: 100)
+        default:
+            return nil
+        }
+        guard minutes < 60, seconds < 60 else { return nil }
+        return (degrees + minutes / 60 + seconds / 3600) * (string.hasPrefix("-") ? -1 : 1)
     }
 
     private static func fourCharacterCode(_ code: FourCharCode) -> String {
@@ -420,8 +459,8 @@ enum FileMetadataReader {
             setLocation(latitude: latitude, longitude: longitude, into: &spotlight)
         }
         if let altitude = number(kMDItemAltitude) { setAltitude(altitude, into: &spotlight) }
-        if let direction = number(kMDItemImageDirection) {
-            spotlight[.imageDirection] = FileMetadataValue(direction, text: String(format: "%.0f°", direction))
+        if let direction = number(kMDItemImageDirection), let text = MediaInfoFormatting.direction(direction) {
+            spotlight[.imageDirection] = FileMetadataValue(direction, text: text)
         }
         if let speed = number(kMDItemSpeed) { setSpeed(speed, into: &spotlight) }
         spotlight[.city] = text(kMDItemCity)

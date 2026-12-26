@@ -29,6 +29,7 @@ struct MetadataColumnsRegression {
             do {
                 try columnModel()
                 try sorting()
+                try await caching()
                 try await reading()
                 print("PASS")
                 exit(0)
@@ -84,6 +85,65 @@ struct MetadataColumnsRegression {
         try check(FileMetadataValue(.nan, text: "x") == nil, "NaN counts as missing")
     }
 
+    // MARK: - Cache
+
+    private actor Reads {
+        private(set) var count = 0
+        func next() -> Int { count += 1; return count }
+    }
+
+    private static func caching() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("flowfinder-metadata-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func item(_ name: String) throws -> FileItem {
+            let url = folder.appendingPathComponent(name)
+            try Data(name.utf8).write(to: url)
+            return FileItem(url: url, loadMetadata: false)
+        }
+
+        // The file changes while it's read for the first time
+        let changing = try item("changing"), changingReads = Reads()
+        let (started, startedSignal) = AsyncStream.makeStream(of: Void.self)
+        let (resumed, resumedSignal) = AsyncStream.makeStream(of: Void.self)
+        let store = FileMetadataStore { _ in
+            let number = await changingReads.next()
+            if number == 1 {
+                startedSignal.finish()
+                for await _ in resumed {}
+            }
+            return [.cameraMake: FileMetadataValue(text: number == 1 ? "old" : "new")!]
+        }
+        let loading = Task { await store.load([changing]) }
+        for await _ in started {}
+        try check(store.markOutdated(paths: [changing.url.standardizedPathKey]), "a change during a read is noticed")
+        resumedSignal.finish()
+        await loading.value
+        try check(store.value(.cameraMake, for: changing)?.text == "new" && !store.needsLoad(changing), "the file is read again then")
+
+        // Large folders' items have no date
+        let undated = try item("undated"), undatedReads = Reads()
+        let undatedStore = FileMetadataStore { _ in [.cameraMake: FileMetadataValue(text: "\(await undatedReads.next())")!] }
+        let key = undated.url.standardizedPathKey
+        await undatedStore.load([undated])
+        undatedStore.markUnchecked(paths: [key])
+        try check(undated.modificationDate == nil && undatedStore.needsLoad(undated), "a file without a date is checked when listed again")
+        await undatedStore.load([undated])
+        try check(undatedStore.value(.cameraMake, for: undated)?.text == "1" && !undatedStore.needsLoad(undated), "unchanged: not read again")
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 60)], ofItemAtPath: undated.url.path)
+        undatedStore.markUnchecked(paths: [key])
+        await undatedStore.load([undated])
+        try check(undatedStore.value(.cameraMake, for: undated)?.text == "2", "changed: read again")
+
+        // The least recently used entries go first
+        let files = try (0..<6).map { try item("file\($0)") }
+        let small = FileMetadataStore(maxEntries: 4) { _ in [:] }
+        for file in files[0..<5] { await small.load([file]) }
+        _ = small.needsLoad(files[0])
+        await small.load([files[5]])
+        try check(small.hasEntry(for: files[0]) && !small.hasEntry(for: files[1]), "recently used entries are kept")
+    }
+
     // MARK: - Files
 
     @MainActor
@@ -118,8 +178,25 @@ struct MetadataColumnsRegression {
         let missing = await FileMetadataReader.read(folder.appendingPathComponent("gone.mov"))
         try check(missing.isEmpty, "a missing file has no values")
         try check(FileMetadataReader.parseISO6709("garbage") == nil, "a malformed location is ignored")
+        for form in ["+47.5125-070.2525/", "+4730.75-07015.15/", "+473045-0701509+105/"] {
+            let place = FileMetadataReader.parseISO6709(form)
+            try check(place.map { abs($0.latitude - 47.5125) < 1e-9 && abs($0.longitude + 70.2525) < 1e-9 } == true, "location form \(form)")
+        }
+        try check(FileMetadataReader.parseISO6709("+4775-07015/") == nil, "75 minutes aren't a location")
+        let bare = FileManager.default.temporaryDirectory.appendingPathComponent("flowfinder-metadata-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: bare) }
+        try writePhoto(to: bare, make: "Zeiss", direction: 400)
+        let bareValues = await FileMetadataReader.read(bare)
+        try check(bareValues[.cameraMake]?.text == "Zeiss", "a photo without an extension")
+        try check(bareValues[.imageDirection] == nil, "a direction out of range is ignored")
+        try check(photoValues[.imageDirection]?.text == "123.4°", "photo direction")
 
         // A pane sorted by a metadata column reads the folder, then sorts by it
+        defer {
+            PerFolderColumnStateManager.shared.clearState(for: folder)
+            ListColumnConfigManager.shared.resetToDefaults()
+            UserDefaults.standard.removePersistentDomain(forName: folder.lastPathComponent)
+        }
         let model = FileBrowserViewModel(initialPath: folder)
         try await waitUntil("the folder loads") { model.filteredItems.count == 4 }
         model.setSort(SortState(column: .metadata(.cameraMake), direction: .ascending))
@@ -161,11 +238,9 @@ struct MetadataColumnsRegression {
         try await waitUntil("a changed file is read again and re-sorted") {
             model.filteredItems.first?.name == "a-photo.jpg"
         }
-        PerFolderColumnStateManager.shared.clearState(for: folder)
-        ListColumnConfigManager.shared.resetToDefaults()
     }
 
-    private static func writePhoto(to url: URL, make: String) throws {
+    private static func writePhoto(to url: URL, make: String, direction: Double = 123.4) throws {
         let context = CGContext(data: nil, width: 16, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
         let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil)!
@@ -175,7 +250,8 @@ struct MetadataColumnsRegression {
             kCGImagePropertyExifDictionary: [kCGImagePropertyExifISOSpeedRatings: [200]],
             kCGImagePropertyGPSDictionary: [
                 kCGImagePropertyGPSLatitude: 33.5, kCGImagePropertyGPSLatitudeRef: "S",
-                kCGImagePropertyGPSLongitude: 70.25, kCGImagePropertyGPSLongitudeRef: "W"
+                kCGImagePropertyGPSLongitude: 70.25, kCGImagePropertyGPSLongitudeRef: "W",
+                kCGImagePropertyGPSImgDirection: direction
             ]
         ] as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { throw Failure(description: "couldn't write \(url.lastPathComponent)") }

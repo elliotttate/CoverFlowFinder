@@ -14,14 +14,26 @@ final class FileMetadataStore: @unchecked Sendable {
         let fileDate: Date?
         let itemDate: Date?
         var isOutdated = false
+        /// Whether the file may have changed unseen. Only matters for items without a date, whose
+        /// file date is compared before the entry is trusted again.
+        var needsCheck = false
         var lastUse: UInt64
     }
 
     private let lock = NSLock()
     private var entries: [String: Entry] = [:]
-    private var useCounter: UInt64 = 0
-    private static let maxEntries = 30_000
+    /// Files being read: by how many reads, and when the file last changed meanwhile (0: it didn't)
+    private var reads: [String: (count: Int, lastChange: UInt64)] = [:]
+    /// Orders uses and changes
+    private var counter: UInt64 = 0
+    private let maxEntries: Int
+    private let read: @Sendable (URL) async -> FileMetadataReader.Values
     private static let maxParallelReads = 4
+
+    init(maxEntries: Int = 30_000, read: @escaping @Sendable (URL) async -> FileMetadataReader.Values = { await FileMetadataReader.read($0) }) {
+        self.maxEntries = maxEntries
+        self.read = read
+    }
 
     /// Files on disk only: archive entries, Photos items and network services have none.
     static func canRead(_ item: FileItem) -> Bool {
@@ -39,15 +51,22 @@ final class FileMetadataStore: @unchecked Sendable {
         lock.withLock { entries[item.url.standardizedPathKey] != nil }
     }
 
-    /// Whether the item's metadata was never read, or changed since. No disk access.
+    /// Whether the item's metadata was never read, or may have changed since. No disk access.
+    /// Asked for every item that's shown or sorted, so it also counts as a use of the entry.
     func needsLoad(_ item: FileItem) -> Bool {
         guard Self.canRead(item) else { return false }
-        return lock.withLock { !isCurrent(key: item.url.standardizedPathKey, itemDate: item.modificationDate) }
+        let key = item.url.standardizedPathKey
+        return lock.withLock {
+            counter &+= 1
+            entries[key]?.lastUse = counter
+            return !isCurrent(key: key, itemDate: item.modificationDate)
+        }
     }
 
     private func isCurrent(key: String, itemDate: Date?) -> Bool {
         guard let entry = entries[key], !entry.isOutdated else { return false }
-        return itemDate == nil || itemDate == entry.itemDate || itemDate == entry.fileDate
+        guard let itemDate else { return !entry.needsCheck }
+        return itemDate == entry.itemDate || itemDate == entry.fileDate
     }
 
     /// Reads the items that need it, a few at a time. Returns once all are cached (or, when the
@@ -66,11 +85,44 @@ final class FileMetadataStore: @unchecked Sendable {
                 group.addTask(priority: .userInitiated) { [self] in
                     // Another load may have read it meanwhile
                     guard needsLoad(item) else { return }
-                    let fileDate = Self.modificationDate(of: item.url)
-                    let values = await FileMetadataReader.read(item.url)
-                    store(values, for: item, fileDate: fileDate)
+                    // Again when the file changed during the read
+                    for _ in 0..<2 {
+                        if await readAndStore(item) { return }
+                    }
                 }
             }
+        }
+    }
+
+    /// Returns false when the file changed meanwhile: what was read may be outdated.
+    private func readAndStore(_ item: FileItem) async -> Bool {
+        let key = item.url.standardizedPathKey
+        let start = lock.withLock {
+            counter &+= 1
+            reads[key, default: (0, 0)].count += 1
+            return counter
+        }
+        let fileDate = Self.modificationDate(of: item.url)
+        let isUnchanged = lock.withLock {
+            guard item.modificationDate == nil, let fileDate, let entry = entries[key],
+                  !entry.isOutdated, entry.fileDate == fileDate else { return false }
+            entries[key]?.needsCheck = false
+            return true
+        }
+        let values = isUnchanged ? nil : await read(item.url)
+        return lock.withLock {
+            let isOutdated = (reads[key]?.lastChange ?? 0) > start
+            reads[key]?.count -= 1
+            if reads[key]?.count == 0 {
+                reads.removeValue(forKey: key)
+            }
+            // Never replace what a later read found with outdated values
+            if let values, !isOutdated || entries[key]?.isOutdated != false {
+                counter &+= 1
+                entries[key] = Entry(values: values, fileDate: fileDate, itemDate: item.modificationDate,
+                                     isOutdated: isOutdated, lastUse: counter)
+            }
+            return !isOutdated
         }
     }
 
@@ -87,15 +139,28 @@ final class FileMetadataStore: @unchecked Sendable {
     }
 
     /// The files at these paths (`standardizedPathKey`) may have changed: read them again when
-    /// needed. Returns whether any of them had been read.
+    /// needed. Returns whether any of them had been read or is being read.
     func markOutdated(paths: Set<String>) -> Bool {
         lock.withLock {
+            counter &+= 1
             var found = false
-            for path in paths where entries[path] != nil {
+            for path in paths where entries[path] != nil || reads[path] != nil {
                 entries[path]?.isOutdated = true
+                reads[path]?.lastChange = counter
                 found = true
             }
             return found
+        }
+    }
+
+    /// These files were listed again after a time nobody watched them: entries of items without a
+    /// date are compared with the file before they're trusted.
+    func markUnchecked(paths: some Sequence<String>) {
+        lock.withLock {
+            guard !entries.isEmpty else { return }
+            for path in paths {
+                entries[path]?.needsCheck = true
+            }
         }
     }
 
@@ -103,26 +168,22 @@ final class FileMetadataStore: @unchecked Sendable {
     func markOutdated(directory folder: URL) {
         let parent = folder.standardizedPathKey
         lock.withLock {
-            for path in entries.keys where (path as NSString).deletingLastPathComponent == parent {
+            counter &+= 1
+            for path in Array(entries.keys) where (path as NSString).deletingLastPathComponent == parent {
                 entries[path]?.isOutdated = true
             }
-        }
-    }
-
-    private func store(_ values: FileMetadataReader.Values, for item: FileItem, fileDate: Date?) {
-        lock.withLock {
-            useCounter &+= 1
-            entries[item.url.standardizedPathKey] = Entry(
-                values: values, fileDate: fileDate, itemDate: item.modificationDate, lastUse: useCounter)
+            for path in Array(reads.keys) where (path as NSString).deletingLastPathComponent == parent {
+                reads[path]?.lastChange = counter
+            }
         }
     }
 
     private func evictIfNeeded(keeping items: [FileItem]) {
         lock.withLock {
-            guard entries.count > Self.maxEntries else { return }
+            guard entries.count > maxEntries else { return }
             let kept = Set(items.map(\.url.standardizedPathKey))
             let oldest = entries.filter { !kept.contains($0.key) }.sorted { $0.value.lastUse < $1.value.lastUse }
-            for (path, _) in oldest.prefix(entries.count - Self.maxEntries * 3 / 4) {
+            for (path, _) in oldest.prefix(entries.count - maxEntries * 3 / 4) {
                 entries.removeValue(forKey: path)
             }
         }

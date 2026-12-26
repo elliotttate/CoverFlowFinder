@@ -2630,6 +2630,7 @@ class FileBrowserViewModel: ObservableObject {
             itemIDsByPath[entry.key] = entry.item.id
             return entry.item
         }
+        FileMetadataStore.shared.markUnchecked(paths: listed.lazy.filter { !$0.item.hasMetadata }.map(\.key))
 
         if isReload {
             mergeReloadedItems(reconciled, since: snapshot)
