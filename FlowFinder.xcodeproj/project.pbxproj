@@ -38,6 +38,9 @@
 		A1000029001 /* MasonryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000029000 /* MasonryView.swift */; };
 		A100002A001 /* FileTableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100002A000 /* FileTableView.swift */; };
 		A100002B001 /* FileTableCellViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100002B000 /* FileTableCellViews.swift */; };
+		A10000F1001 /* FileMetadataField.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000F1000 /* FileMetadataField.swift */; };
+		A10000F2001 /* FileMetadataReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000F2000 /* FileMetadataReader.swift */; };
+		A10000F3001 /* FileMetadataStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000F3000 /* FileMetadataStore.swift */; };
 		A100002D001 /* PerFolderColumnState.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100002D000 /* PerFolderColumnState.swift */; };
 		A100002E001 /* UIConstants.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100002E000 /* UIConstants.swift */; };
 		A100002F001 /* DropHelper.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100002F000 /* DropHelper.swift */; };
@@ -82,6 +85,9 @@
 		A1000029000 /* MasonryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MasonryView.swift; sourceTree = "<group>"; };
 		A100002A000 /* FileTableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileTableView.swift; sourceTree = "<group>"; };
 		A100002B000 /* FileTableCellViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileTableCellViews.swift; sourceTree = "<group>"; };
+		A10000F1000 /* FileMetadataField.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileMetadataField.swift; sourceTree = "<group>"; };
+		A10000F2000 /* FileMetadataReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileMetadataReader.swift; sourceTree = "<group>"; };
+		A10000F3000 /* FileMetadataStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileMetadataStore.swift; sourceTree = "<group>"; };
 		A100002D000 /* PerFolderColumnState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerFolderColumnState.swift; sourceTree = "<group>"; };
 		A100002E000 /* UIConstants.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UIConstants.swift; sourceTree = "<group>"; };
 		A100002F000 /* DropHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DropHelper.swift; sourceTree = "<group>"; };
@@ -170,6 +176,9 @@
 				A1000032000 /* FinderSoundEffects.swift */,
 				A1000002000 /* FileItem.swift */,
 				A1000002002 /* ListColumnConfig.swift */,
+				A10000F1000 /* FileMetadataField.swift */,
+				A10000F2000 /* FileMetadataReader.swift */,
+				A10000F3000 /* FileMetadataStore.swift */,
 				A100002D000 /* PerFolderColumnState.swift */,
 				A1000024000 /* ThumbnailCacheManager.swift */,
 				A100002E000 /* UIConstants.swift */,
@@ -339,6 +348,9 @@
 				A1000029001 /* MasonryView.swift in Sources */,
 				A100002A001 /* FileTableView.swift in Sources */,
 				A100002B001 /* FileTableCellViews.swift in Sources */,
+				A10000F1001 /* FileMetadataField.swift in Sources */,
+				A10000F2001 /* FileMetadataReader.swift in Sources */,
+				A10000F3001 /* FileMetadataStore.swift in Sources */,
 				A100002D001 /* PerFolderColumnState.swift in Sources */,
 				A100002E001 /* UIConstants.swift in Sources */,
 				A100002F001 /* DropHelper.swift in Sources */,

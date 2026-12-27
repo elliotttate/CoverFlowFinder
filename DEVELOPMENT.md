@@ -56,6 +56,8 @@ It is geared toward experienced macOS developers who want to extend or refactor 
 ## Metadata and Kind Labels
 
 - Kind strings are centralized in `FileItem.kindDescription`.
+- Metadata columns (column menu > More…): add a case to `FileMetadataField` and fill it in
+  `FileMetadataReader`; `FileMetadataStore` caches values. Never open files that aren't downloaded.
 - Tags are cached in `FileTagManager`; call `invalidateCache(for:)` on tag changes.
 
 ## Quick Look

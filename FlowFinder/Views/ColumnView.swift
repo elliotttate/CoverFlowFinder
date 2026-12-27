@@ -1319,6 +1319,9 @@ enum ColumnBrowsing {
             }
             return FileItem(url: url, id: existingIDs[url] ?? UUID())
         }
+        if sortState.column.metadataField != nil {
+            FileMetadataStore.shared.loadAndWait(fileItems)
+        }
         return Listing(
             items: ListColumnConfigManager.sortedItems(fileItems, sortState: sortState, foldersFirst: foldersFirst),
             fileIDs: fileIDs

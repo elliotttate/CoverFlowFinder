@@ -387,6 +387,13 @@ final class FileTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
     private var tagGeneration = 0
     private static let tagQueue = DispatchQueue(label: "com.flowfinder.table.tags", qos: .userInitiated)
 
+    // Metadata columns: files whose cells asked for values, read one batch at a time
+    private var pendingFileMetadataURLs: Set<URL> = []
+    private var isLoadingFileMetadata = false
+    private var lastFileMetadataRevision = 0
+    /// Sorted by a metadata column that's still being read: the order that follows is the user's sort
+    private var awaitsMetadataSort = false
+
     // Thumbnails, bounded to the rows around the visible ones
     private var thumbnails = TableThumbnailStore(limit: 400)
     var thumbnailCount: Int { thumbnails.count }
@@ -556,6 +563,10 @@ final class FileTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
             lastTagRefreshToken = tagRefreshToken
             reloadTagsForLoadedRows()
         }
+        if viewModel.fileMetadataRevision != lastFileMetadataRevision {
+            lastFileMetadataRevision = viewModel.fileMetadataRevision
+            updateMetadataCells()
+        }
         if cutChanged {
             applyCutDimmingToLoadedRows()
         }
@@ -615,8 +626,14 @@ final class FileTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
 
         // A re-sort by the user shows the selection (or the top); data-driven changes keep the position
         let sortKey = SortKey(sort: viewModel.sortState, foldersFirst: appSettings.foldersFirst)
-        let sortChanged = lastSortKey != nil && lastSortKey != sortKey
+        var sortChanged = lastSortKey != nil && lastSortKey != sortKey
         lastSortKey = sortKey
+        if viewModel.isLoadingFileMetadataForSort {
+            if sortChanged || lastFolder != viewModel.currentPath { awaitsMetadataSort = true }
+        } else if awaitsMetadataSort {
+            awaitsMetadataSort = false
+            sortChanged = true
+        }
 
         if Self.sameURLs(oldItems, newItems) {
             items = newItems
@@ -1132,7 +1149,7 @@ final class FileTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
 
     private func makeTableColumn(for settings: ColumnSettings) -> NSTableColumn {
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(settings.column.rawValue))
-        column.title = settings.column.rawValue
+        column.title = settings.column.title
         column.width = settings.width
         // No maximum width (AppKit's default): any width; the list scrolls horizontally
         column.minWidth = settings.column.minWidth
@@ -1145,7 +1162,7 @@ final class FileTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         switch settings.column {
         case .name, .kind, .tags, .cloudStatus:
             usesStringCompare = true
-        case .dateModified, .dateCreated, .size:
+        case .dateModified, .dateCreated, .size, .metadata:
             usesStringCompare = false
         }
         column.sortDescriptorPrototype = NSSortDescriptor(
@@ -1447,6 +1464,8 @@ final class FileTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
             cellView = makeTagsCell(for: item, tableView: tableView)
         case .cloudStatus:
             cellView = makeCloudStatusCell(for: item, tableView: tableView)
+        case .metadata(let field):
+            cellView = makeMetadataCell(field, for: item, tableView: tableView)
         }
 
         // Dim cut items (Finder-style visual feedback)
@@ -1945,6 +1964,69 @@ final class FileTableCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
         return cell
     }
 
+    // MARK: - Metadata Columns
+
+    private func makeMetadataCell(_ field: FileMetadataField, for item: FileItem, tableView: NSTableView) -> NSTableCellView {
+        let identifier = NSUserInterfaceItemIdentifier("MetadataCell")
+        let cell = tableView.makeView(withIdentifier: identifier, owner: nil) as? MetadataCellView
+            ?? MetadataCellView()
+        cell.identifier = identifier
+        configure(cell, field: field, item: item)
+        return cell
+    }
+
+    /// Shows what's cached, and requests the file's metadata when it's missing or outdated.
+    private func configure(_ cell: MetadataCellView, field: FileMetadataField, item: FileItem) {
+        let store = FileMetadataStore.shared
+        cell.configure(
+            value: store.value(field, for: item),
+            isLoaded: store.hasEntry(for: item) || !FileMetadataStore.canRead(item),
+            appSettings: appSettings
+        )
+        if store.needsLoad(item) {
+            pendingFileMetadataURLs.insert(item.url)
+            loadPendingFileMetadata()
+        }
+    }
+
+    /// Reads the requested rows in the background, one batch at a time. Rows that scrolled away
+    /// meanwhile are dropped: their cells ask again when they're shown.
+    private func loadPendingFileMetadata() {
+        guard !isLoadingFileMetadata else { return }
+        isLoadingFileMetadata = true
+        Task { @MainActor [weak self] in
+            // Started from a cell: let the table finish making its other cells first
+            await Task.yield()
+            while let batch = self?.takePendingFileMetadataItems(), !batch.isEmpty {
+                await FileMetadataStore.shared.load(batch)
+                self?.updateMetadataCells(for: Set(batch.map(\.url)))
+            }
+            self?.isLoadingFileMetadata = false
+        }
+    }
+
+    private func takePendingFileMetadataItems() -> [FileItem] {
+        let batch = loadedRows().map { items[$0] }.filter { pendingFileMetadataURLs.contains($0.url) }
+        pendingFileMetadataURLs.removeAll()
+        return batch
+    }
+
+    /// Updates the metadata cells of the loaded rows in place (all of them, or just `urls`).
+    private func updateMetadataCells(for urls: Set<URL>? = nil) {
+        guard let tableView else { return }
+        let columns = tableView.tableColumns.enumerated().compactMap { index, column in
+            ListColumn(rawValue: column.identifier.rawValue)?.metadataField.map { (index, $0) }
+        }
+        guard !columns.isEmpty else { return }
+        for row in loadedRows() where urls?.contains(items[row].url) ?? true {
+            for (column, field) in columns {
+                if let cell = tableView.view(atColumn: column, row: row, makeIfNecessary: false) as? MetadataCellView {
+                    configure(cell, field: field, item: items[row])
+                }
+            }
+        }
+    }
+
     // MARK: - Thumbnail Loading
 
     private func cachedThumbnail(for item: FileItem) -> NSImage? {
@@ -2057,7 +2139,7 @@ extension FileTableCoordinator: NSMenuDelegate {
         for column in ListColumn.allCases {
             let isVisible = columns.first(where: { $0.column == column })?.isVisible ?? false
             let item = NSMenuItem(
-                title: column.rawValue,
+                title: column.title,
                 action: #selector(toggleColumnVisibility(_:)),
                 keyEquivalent: ""
             )
@@ -2067,6 +2149,7 @@ extension FileTableCoordinator: NSMenuDelegate {
             item.isEnabled = column != .name // Name always visible
             menu.addItem(item)
         }
+        menu.addItem(makeMetadataColumnsItem(shown: Set(columns.filter(\.isVisible).map(\.column))))
 
         menu.addItem(NSMenuItem.separator())
 
@@ -2077,6 +2160,31 @@ extension FileTableCoordinator: NSMenuDelegate {
         )
         resetItem.target = self
         menu.addItem(resetItem)
+    }
+
+    /// "More…": every metadata column, in one submenu per group. A dash marks groups with shown columns.
+    private func makeMetadataColumnsItem(shown: Set<ListColumn>) -> NSMenuItem {
+        let moreMenu = NSMenu(title: "More…")
+        moreMenu.autoenablesItems = false
+        for group in FileMetadataField.Group.allCases {
+            let groupMenu = NSMenu(title: group.rawValue)
+            groupMenu.autoenablesItems = false
+            for field in group.fields {
+                let column = ListColumn.metadata(field)
+                let item = NSMenuItem(title: column.title, action: #selector(toggleColumnVisibility(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = column
+                item.state = shown.contains(column) ? .on : .off
+                groupMenu.addItem(item)
+            }
+            let groupItem = NSMenuItem(title: group.rawValue, action: nil, keyEquivalent: "")
+            groupItem.submenu = groupMenu
+            groupItem.state = group.fields.contains { shown.contains(.metadata($0)) } ? .mixed : .off
+            moreMenu.addItem(groupItem)
+        }
+        let moreItem = NSMenuItem(title: "More…", action: nil, keyEquivalent: "")
+        moreItem.submenu = moreMenu
+        return moreItem
     }
 
     /// Finder: right-clicking an item inside the selection acts on the whole selection;

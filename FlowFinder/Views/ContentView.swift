@@ -621,15 +621,24 @@ private struct ToolbarHistoryButton: View {
 /// Sorts the active pane (each pane has its own sort).
 private struct ToolbarSortMenu: View {
     @ObservedObject var viewModel: FileBrowserViewModel
+    @ObservedObject private var columnConfig = ListColumnConfigManager.shared
+
+    /// The built-in columns, plus the metadata columns shown in this pane (or sorted by)
+    private var columns: [ListColumn] {
+        let layout = viewModel.folderColumns ?? columnConfig.columns
+        return ListColumn.allCases + layout.filter {
+            $0.column.metadataField != nil && ($0.isVisible || $0.column == viewModel.sortState.column)
+        }.map(\.column)
+    }
 
     var body: some View {
         Menu {
-            ForEach(ListColumn.allCases) { column in
+            ForEach(columns) { column in
                 Button(action: {
                     viewModel.setSortColumn(column)
                 }) {
                     HStack {
-                        Text(column.rawValue)
+                        Text(column.title)
                         if viewModel.sortState.column == column {
                             Image(systemName: viewModel.sortState.direction == .ascending ? "chevron.up" : "chevron.down")
                         }
