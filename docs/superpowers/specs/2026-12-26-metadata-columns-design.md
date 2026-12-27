@@ -9,6 +9,9 @@
   still come before all files.
 - Values load in the background for rows on screen. Sorting by a metadata column reads all listed files
   (those a search or tag filter leaves), then re-sorts once.
+- Only files on local or mounted disks have values. Photos library items, archive entries and the servers under
+  Network show `--`. A Photos library listing that isn't searched or filtered keeps the library's order when a
+  metadata column is the sort column.
 - Files that aren't downloaded (iCloud and other providers) are never fetched: they show what Spotlight knows.
 - Location is shown as coordinates. Nothing is sent to a geocoder.
 
